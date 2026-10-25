@@ -13,7 +13,7 @@
 #	include "imgui.h"
 #	include "imgui_impl_glfw.h"
 #	include "imgui_impl_opengl3.h"
-
+#	include "imgui_internal.h"
 #	if defined(_MSC_VER) && (_MSC_VER >= 1900) && !defined(IMGUI_DISABLE_WIN32_FUNCTIONS)
 #		pragma comment(lib, "legacy_stdio_definitions")
 #	endif
@@ -26,10 +26,12 @@
 #include <audio/Capture.hpp>
 #include <audio/Player.hpp>
 #include <audio/User.hpp>
+#include <audio/Compress.hpp>
 #include <ScreenCapture.h>
 #include <st_signals.h>
 #include <Room.h>
 #include <util/util.hpp>
+#include <util/Timer.hpp>
 
 #include <plugin/Loader.hpp>
 #include <plugin/Asr.hpp>
@@ -45,6 +47,8 @@
 #include <vector>
 #include <chrono>
 #include <semaphore>
+#include <format>
+
 using std::literals::chrono_literals::operator""ms;
 using std::literals::chrono_literals::operator""s;
 
@@ -67,7 +71,9 @@ using std::literals::chrono_literals::operator""s;
 #include <gl/util.h>
 
 #include <compile_time.hpp>
-#include "CameraCapture.hpp"
+#include <CameraCapture.hpp>
+
+#include <Mp4Recorder.hpp>
 
 #ifndef NDEBUG
 #	define print(x) std::cout<< x
@@ -104,6 +110,28 @@ namespace audio {
 	inline constexpr double bufSec = 1.0;
 }
 
+namespace record {
+	struct Frame {
+		std::vector<std::shared_ptr<ST::DecodedFrame>> images;
+		int imageWidth;
+		int imageHeight;
+		int64_t videoPtsUs;
+		std::vector<float> audio;
+		int channels;
+		int sampleRate;
+		int64_t audioPtsUs;
+
+		void restore() {
+			channels = audio::channels;
+			sampleRate = audio::sampleRate;
+			videoPtsUs = -1;
+			audioPtsUs = -1;
+			images.clear();
+			audio.clear();
+		}
+	};
+}
+
 inline constexpr size_t words_msg_max_count = 128;
 
 template <typename CB>
@@ -112,10 +140,9 @@ template <typename CB>
 class ClientApp {
 private:
 	CameraCapture m_cameraCapture;
-	std::atomic<bool> m_enableCamera{ false };
+	std::mutex mtx_camera;
 	void EnableCamera(bool enable);
 	void CameraCaptureThread();
-
 	void CameraCaptureEncode();
 	void CameraDecode();
 	static inline constexpr size_t send_camera_packets_count = 4;
@@ -145,9 +172,11 @@ private:
 	void audioRecv();
 	void ScreenCaptureEncode();
 	void ScreenDecode();
-	void CameraCapture();
+	void videoRecord();
 	void audioMix();
 	void asrRecv();
+private:
+	void initVideoRecord();
 private:
 	void storeUiState();
 	void loadUiState();
@@ -211,6 +240,7 @@ private:
 		std::counting_semaphore<> wait_threads{0};
 	}p_show;
 	Page Show();
+	void initBeforeShow();
 	void restoreAfterShow();
 
 	struct {
@@ -254,7 +284,7 @@ private:
 	boost::lockfree::spsc_queue<std::vector<uint8_t>> send_screen_packets{ send_screen_packets_count };
 	static inline constexpr size_t recv_screen_packets_count = 4;
 	boost::lockfree::spsc_queue<std::vector<uint8_t>> recv_screen_packets{ recv_screen_packets_count };
-	boost::lockfree::spsc_queue<ST::DecodedFrame> total_video_frames_v1{ 4 };
+	boost::lockfree::spsc_queue<std::shared_ptr<ST::DecodedFrame>> total_video_frames_v1{ 4 };
 
 	boost::lockfree::spsc_queue<ST::DecodedFrame> total_camera_frames{ 4 };
 	boost::lockfree::spsc_queue<ST::DecodedFrame> local_camera_frames{ 4 };
@@ -282,10 +312,20 @@ private:
 
 	audio::User audioUser{ audio::sampleRate, audio::channels, audio::periodSizeInFrames, audio::bufSec };
 	audio::Player audioPlayer{ audio::sampleRate, audio::channels, audio::periodSizeInFrames, &audioUser, audio::User::callback };
+	audio::Compressor audioCompressor{ audio::sampleRate, audio::channels };
+
 	net::tcp::Client client{ net::tcp::Ip::v4 };
 	net::tcp::Client client_audio{ net::tcp::Ip::v4 };
 
 	using bool8_t = std::conditional_t<sizeof(bool) == 1, bool, uint8_t>;
+
+
+	std::shared_mutex mtx_videoRecord;
+	record::Mp4Recorder videoRecorder{};
+	int videoRecordFrameRecording{ 0 };
+	std::array<record::Frame, 2> videoRecordFrame;
+	util::Timer videoRecordTimer;
+	std::atomic<int64_t> recordAudioSamples;
 
 	struct Ui {
 		P1 p1;
@@ -294,6 +334,7 @@ private:
 		struct {
 			ALIGN(bool8_t) share_audio {};
 			ALIGN(bool8_t) share_video {};
+			ALIGN(bool8_t) share_camera {};
 			ALIGN(boost::float64_t) fps{20};
 		} send;
 		struct {
@@ -345,6 +386,7 @@ private:
 			std::atomic<bool> is_kicked_off{ false };
 			std::atomic<bool> is_muted_keep{ false };
 			std::atomic<user::id_t> chosen_user; // init with self
+			std::atomic<bool> record_video{ false };
 			struct {
 				std::atomic<user::id_t> wanna_kick_off{ user::invalid_id };
 				std::atomic<user::id_t> transfer_host{ user::invalid_id };

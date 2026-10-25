@@ -1,9 +1,8 @@
-﻿// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Yuan Aowei
 #define _CRT_SECURE_NO_WARNINGS
 #include <ClientApp.hpp>
-
-#include <util/Timer.hpp>
+#include "ui.hpp"
 
 #ifndef NDEBUG
 #	include <filesystem>
@@ -66,31 +65,6 @@ template <typename CB>
 
 #if USE_IMGUI
 namespace ImGui {
-	static void DockingSpace() {
-		ImGuiViewport* viewport = ImGui::GetMainViewport();
-		ImGui::SetNextWindowPos(viewport->WorkPos);
-		ImGui::SetNextWindowSize(viewport->WorkSize);
-		ImGui::SetNextWindowViewport(viewport->ID);
-
-		constexpr ImGuiWindowFlags dock_flags = ImGuiWindowFlags_NoDocking |
-			ImGuiWindowFlags_NoTitleBar |
-			ImGuiWindowFlags_NoCollapse |
-			ImGuiWindowFlags_NoResize |
-			ImGuiWindowFlags_NoMove |
-			ImGuiWindowFlags_NoBringToFrontOnFocus |
-			ImGuiWindowFlags_NoNavFocus |
-			ImGuiWindowFlags_NoBackground;
-
-		ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
-		ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-		ImGui::Begin("MainDockSpace", nullptr, dock_flags);
-		ImGui::PopStyleVar(3);
-
-		ImGuiID dockspace_id = ImGui::GetID("MyDockspace");
-		ImGui::DockSpace(dockspace_id, ImVec2(0.0f, 0.0f), ImGuiDockNodeFlags_None);
-	}
-
 	void PushU64(uint64_t id) {
 		ImGui::PushID(static_cast<int>( id & 0xFFFFFFFFu));
 		ImGui::PushID(static_cast<int>((id >> 32) & 0xFFFFFFFFu));
@@ -117,7 +91,7 @@ std::unique_ptr<gl::Window> ClientApp::makeWindow() {
 	glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
 	glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
 	glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-	auto res = std::make_unique<gl::Window>(1200, 600, glm::ivec2{ 200, 100 }, "FlexMeet-client");
+	auto res = std::make_unique<gl::Window>(1200, 720, glm::ivec2{ 200, 100 }, "FlexMeet-client");
 	glfwMakeContextCurrent(res->m_get);
 	GLASSERTK(gladLoadGLLoader((GLADloadproc)glfwGetProcAddress));
 	glEnable(GL_BLEND);
@@ -128,49 +102,21 @@ std::unique_ptr<gl::Window> ClientApp::makeWindow() {
 	return res;
 }
 
-void ClientApp::storeUiState() {
-	std::FILE* const file = std::fopen("FlexMeet.ini", "wb");
-	DEFER([file]() { std::fclose(file); });
-	assert(file);
-	Ui buf_ui;
-
-	constexpr size_t BEGIN = __LINE__ + 1; // === BEGIN - 1 ===
-	memcpy(	buf_ui.p1.ipv4,							p1.ipv4, sizeof(p1.ipv4));//
-			buf_ui.p1.port							= net::host_to_network(p1.port);
-	memcpy(	buf_ui.p1.name,							p1.name, sizeof(p1.ipv4));
-			buf_ui.p2.passwd						= net::host_to_network(p2.passwd);//
-			buf_ui.p3.room_id						= net::host_to_network(p3.room_id);//
-			buf_ui.p3.passwd						= net::host_to_network(p3.passwd);//
-			buf_ui.send.fps							= net::host_to_network(get(ui.send.fps));//
-			buf_ui.send.share_audio					= net::host_to_network(get(ui.send.share_audio));
-			buf_ui.send.share_video					= net::host_to_network(get(ui.send.share_video));
-			buf_ui.video.fps						= net::host_to_network(get(ui.video.fps));//
-			buf_ui.video.encode.fps					= net::host_to_network(get(ui.video.encode.fps));
-			buf_ui.video.encode.bitrate				= net::host_to_network(get(ui.video.encode.bitrate));
-			buf_ui.video.encode.width				= net::host_to_network(get(ui.video.encode.width));
-			buf_ui.video.encode.height				= net::host_to_network(get(ui.video.encode.height));
-			buf_ui.room_user.host.set_room_passwd	= net::host_to_network(get(ui.room_user.host.set_room_passwd));
-			buf_ui.room_user.host.mute_all_keep		= net::host_to_network(get(ui.room_user.host.mute_all_keep));
-	constexpr size_t END = __LINE__; // === END ===
-	static_assert(END - BEGIN == count_basic_members<Ui>());
-
-	std::fwrite(&buf_ui, sizeof(buf_ui), 1, file);
-}
-
 void ClientApp::EnableCamera(bool enable) {
 	if (enable) {
 		if(!m_cameraCapture.IsOpened()) {
-			bool ret = m_cameraCapture.Open(0, 1280, 720);
-			if (ret) {
-				m_enableCamera = true;
+			bool ret;
+			{
+				std::lock_guard lock(mtx_camera);
+				ret = m_cameraCapture.Open();
+			}
+			if (ret) [[likely]] {
+				set(ui.send.share_camera, true);
 				std::cout << "摄像头开启成功" << std::endl;
 			}
 			else {
-				if (m_cameraCapture.IsOpened()) {
-					m_cameraCapture.Close();
-					std::cout << "摄像头已关闭" << std::endl;
-				}
-				m_enableCamera = false;
+				set(ui.send.share_camera, false);
+				std::cout << "摄像头开启失败" << std::endl;
 			}
 			ST::DecodedFrame dummy;
 			while (total_capture_frames.pop(dummy)) {}
@@ -182,7 +128,7 @@ void ClientApp::EnableCamera(bool enable) {
 		if(m_cameraCapture.IsOpened()) {
 			m_cameraCapture.Close();
 		}
-		m_enableCamera = false;
+		set(ui.send.share_camera, false);
 	}
 }
 
@@ -205,14 +151,14 @@ void ClientApp::CameraCaptureThread() {
 		std::this_thread::sleep_until(next_frame);
 		last_time = next_frame;
 
-		if (!get(ui.send.share_camera)) continue;
-
+		
 		bool wantCamera = get(ui.send.share_camera);
 		
-		if (wantCamera && !m_enableCamera) {
+		if (wantCamera && !m_cameraCapture.IsOpened()) {
 			EnableCamera(true);
 		}
-		else if (!wantCamera && m_enableCamera) {
+		
+		if (!wantCamera && m_cameraCapture.IsOpened()) {
 			EnableCamera(false);
 		}
 
@@ -304,6 +250,35 @@ void ClientApp::CameraDecode() {
 	}
 }
 
+void ClientApp::storeUiState() {
+	std::FILE* const file = std::fopen("FlexMeet.ini", "wb");
+	DEFER([file]() { std::fclose(file); });
+	assert(file);
+	Ui buf_ui;
+
+	constexpr size_t BEGIN = __LINE__ + 1; // === BEGIN - 1 ===
+	memcpy(buf_ui.p1.ipv4, p1.ipv4, sizeof(p1.ipv4));//
+	buf_ui.p1.port = net::host_to_network(p1.port);
+	memcpy(buf_ui.p1.name, p1.name, sizeof(p1.ipv4));
+	buf_ui.p2.passwd = net::host_to_network(p2.passwd);//
+	buf_ui.p3.room_id = net::host_to_network(p3.room_id);//
+	buf_ui.p3.passwd = net::host_to_network(p3.passwd);//
+	buf_ui.send.fps = net::host_to_network(get(ui.send.fps));//
+	buf_ui.send.share_audio = net::host_to_network(get(ui.send.share_audio));
+	buf_ui.send.share_video = net::host_to_network(get(ui.send.share_video));
+	buf_ui.send.share_camera = net::host_to_network(get(ui.send.share_camera));
+	buf_ui.video.fps = net::host_to_network(get(ui.video.fps));//
+	buf_ui.video.encode.fps = net::host_to_network(get(ui.video.encode.fps));
+	buf_ui.video.encode.bitrate = net::host_to_network(get(ui.video.encode.bitrate));
+	buf_ui.video.encode.width = net::host_to_network(get(ui.video.encode.width));
+	buf_ui.video.encode.height = net::host_to_network(get(ui.video.encode.height));
+	buf_ui.room_user.host.set_room_passwd = net::host_to_network(get(ui.room_user.host.set_room_passwd));
+	buf_ui.room_user.host.mute_all_keep = net::host_to_network(get(ui.room_user.host.mute_all_keep));
+	constexpr size_t END = __LINE__; // === END ===
+	static_assert(END - BEGIN == count_basic_members<Ui>());
+
+	std::fwrite(&buf_ui, sizeof(buf_ui), 1, file);
+}
 
 void ClientApp::loadUiState() {
 	std::FILE* const file = std::fopen("FlexMeet.ini", "rb");
@@ -325,6 +300,7 @@ void ClientApp::loadUiState() {
 	set(	ui.send.fps,						net::network_to_host(buf_ui.send.fps));//
 	set(	ui.send.share_audio,				net::network_to_host(buf_ui.send.share_audio));
 	set(	ui.send.share_video,				net::network_to_host(buf_ui.send.share_video));
+	set(	ui.send.share_camera,				net::network_to_host(buf_ui.send.share_camera));
 	set(	ui.video.fps,						net::network_to_host(buf_ui.video.fps));//
 	set(	ui.video.encode.fps,				net::network_to_host(buf_ui.video.encode.fps));
 	set(	ui.video.encode.bitrate,			net::network_to_host(buf_ui.video.encode.bitrate));
@@ -487,7 +463,7 @@ void ClientApp::Receive() {
 		if (!client.ReceiveBy(rv.share_camera)) [[unlikely]] { break; }
 		{
 			std::lock_guard lock(mtx_users);
-			users[rv.id].share_camera = rv.share_camera;
+			set(users[rv.id].share_camera, rv.share_camera);
 		}
 		if (rv.share_camera)
 		{
@@ -612,6 +588,7 @@ void ClientApp::audioSend(){
 	audio::Capture ad_cpt{ audio::sampleRate, audio::channels, audio::periodSizeInFrames, audio::bufSec };
 	ad_cpt.Start();
 	std::vector<float> buf_audio{};
+	std::vector<uint8_t> audio_compressed{};
 
 	auto last_time = std::chrono::steady_clock::now();
 	while (!p_show.ended() && !clientClosed()) {
@@ -639,7 +616,9 @@ void ClientApp::audioSend(){
 			}
 			else {
 				ad_cpt.giveFrames(buf_audio);
-				client_audio.Send(buf_audio.data(), sizeof(buf_audio[0]) * buf_audio.size());
+				audioCompressor.compress(audio_compressed, buf_audio);
+				//client_audio.Send(buf_audio.data(), sizeof(buf_audio[0]) * buf_audio.size());
+				client_audio.Send(audio_compressed.data(), sizeof(audio_compressed[0]) * audio_compressed.size());
 			}
 			//client_audio.Send(ui.room_user.is_muted_keep ? std::vector<float>{} : std::move(ad_cpt.giveFrames(buf_audio)));//move
 		}
@@ -652,16 +631,18 @@ void ClientApp::audioRecv(){
 		p_show.wait_threads.release();
 	}};
 	audioPlayer.start();
-
+	
 
 	struct {
 		user::id_t id{};
 		faudio_t faudio{};
 		std::vector<float> audioFrames{};
+		std::vector<uint8_t> audio_compressed{};
 		void restore() {
 		
 		}
 	} rv{};
+
 
 	while (!p_show.ended() && !clientClosed()) {
 		client_audio.ReceiveBy(rv.id);
@@ -673,7 +654,15 @@ void ClientApp::audioRecv(){
 		};
 
 		if (rv.faudio & faudio_share) {
-			client_audio.ReceiveBy(rv.audioFrames, endSrcTar);
+			bool ok = client_audio.ReceiveBy(rv.audio_compressed, endSrcTar);
+			if (ok) [[likely]] {
+				if (rv.audio_compressed.empty()) {
+					rv.audioFrames.resize(0);
+				}
+				else {
+					audioCompressor.decompress(rv.audioFrames, rv.audio_compressed);
+				}
+			}
 		}
 		else {
 			rv.audioFrames.resize(0);
@@ -737,7 +726,6 @@ void ClientApp::ScreenCaptureEncode() {
 		std::this_thread::sleep_until(next_frame);
 		last_time = next_frame;
 
-
 		bool share_audio = get(ui.send.share_audio);
 		bool share_video = get(ui.send.share_video);
 
@@ -763,14 +751,103 @@ void ClientApp::ScreenDecode() {
 		for (size_t i = 0;i < pkts_count;++i) {
 			auto frames = decoder.DecodePacket(pkts[i]);
 			for (auto& frame : frames) {
-				total_video_frames_v1.push(std::move(frame));
+				auto frame_ptr = std::make_shared<ST::DecodedFrame>(std::move(frame));
+				if (ui.room_user.record_video) {
+					if (mtx_videoRecord.try_lock_shared()) {
+						DEFER([this]() { mtx_videoRecord.unlock_shared(); });
+						if (videoRecordFrame[1 ^ videoRecordFrameRecording].images.empty()) {
+							videoRecordFrame[1 ^ videoRecordFrameRecording].images.push_back(frame_ptr);
+							videoRecordFrame[1 ^ videoRecordFrameRecording].videoPtsUs = static_cast<int64_t>(videoRecordTimer.microseconds());
+						}
+					}
+				}
+				total_video_frames_v1.push(frame_ptr);
 			}
 		}
 	}
 }
 
-void ClientApp::CameraCapture() {
+// 生成 "record/2026-10-24_143052.mp4"
+static inline std::string makeRecordPath() {
+	using namespace std::chrono;
+	auto now = system_clock::now();
+	auto t = floor<seconds>(now);
+	auto zt = zoned_time{ current_zone(), t };     // 本地时区
+	auto local = zt.get_local_time();
+	auto ymd = year_month_day{ floor<days>(local) };
+	auto tod = hh_mm_ss<seconds>{ local - floor<days>(local) };
 
+	std::string path = std::format("record/video-{:04}-{:02}-{:02}_{:02}-{:02}-{:02}.mp4",
+		int(ymd.year()), unsigned(ymd.month()), unsigned(ymd.day()),
+		tod.hours().count(), tod.minutes().count(), tod.seconds().count());
+
+	// 顺手确保目录存在
+	std::error_code ec;
+	std::filesystem::create_directories("record", ec);
+	return path;
+}
+
+void ClientApp::initVideoRecord() {
+	videoRecordTimer.restart();
+	recordAudioSamples = 0;
+}
+
+void ClientApp::videoRecord() {
+	auto last_time = std::chrono::steady_clock::now();
+	while (!get(ui.room_user.record_video));
+	while (!p_show.ended() && !clientClosed() && get(ui.room_user.record_video)) {
+		const auto target_interval = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+			std::chrono::duration<boost::float64_t>(1.0 / videoRecorder.videoFps())
+		);
+		auto next_frame = last_time + target_interval;
+		std::this_thread::sleep_until(next_frame);
+		last_time = next_frame;
+
+		{
+			std::lock_guard lock(mtx_videoRecord);
+			videoRecordFrameRecording ^= 1;
+		}
+		videoRecorder.addFramesTimed(
+			videoRecordFrame[videoRecordFrameRecording].images,
+			videoRecordFrame[videoRecordFrameRecording].videoPtsUs,
+			videoRecordFrame[videoRecordFrameRecording].audio,
+			videoRecordFrame[videoRecordFrameRecording].channels,
+			videoRecordFrame[videoRecordFrameRecording].sampleRate,
+			videoRecordFrame[videoRecordFrameRecording].audioPtsUs
+		);
+		videoRecordFrame[videoRecordFrameRecording].restore();
+	}
+	videoRecorder.save(makeRecordPath());
+	println("end!!!");
+}
+
+static inline void audioDataStandard(std::vector<float>& buf, const size_t samples) {
+	auto max_it =
+		std::ranges::max_element(
+			buf.begin(),
+			buf.begin() + samples,
+			[](float v1, float v2) {
+				return std::abs(v1) <
+					std::abs(v2);
+			}
+		);
+
+
+	if (max_it != buf.begin() + samples) {
+		const float maxVal =
+			std::abs(*max_it);
+
+		if (maxVal > 1.0f) {
+
+			std::ranges::for_each(
+				buf.begin(),
+				buf.begin() + samples,
+				[maxVal](float& v) {
+					v /= maxVal;
+				}
+			);
+		}
+	}
 }
 
 void ClientApp::audioMix()
@@ -788,6 +865,7 @@ void ClientApp::audioMix()
 	//constexpr size_t samples = sleep_ms * audio::sampleRate / 1000 * audio::channels;
 
 	std::vector<float> mixBuf{};
+	std::vector<float> mixBufWithOutMe{};
 	std::vector<float> getBuf{};
 
 	util::Timer timer;
@@ -799,17 +877,20 @@ void ClientApp::audioMix()
 		const int sleep_ms = static_cast<int>(timer.milliseconds());
 		timer.restart();
 		const size_t samples = sleep_ms * audio::sampleRate / 1000 * audio::channels;
-		mixBuf.resize(samples, 0);
+		mixBuf.resize(samples);
+		mixBufWithOutMe.resize(samples);
 		getBuf.resize(samples, 0);
 
-		std::fill( mixBuf.begin(), mixBuf.end(), 0.0f );
+		std::fill(mixBufWithOutMe.begin(), mixBufWithOutMe.end(), 0.0f );
+		std::fill(mixBuf.begin(), mixBuf.end(), 0.0f);
 
 		size_t realSamples = 0;
 
 		{
 			std::lock_guard lock{ mtx_users };
 			// 每轮 pop 前先修剪
-			const size_t target_watermark = audio::sampleRate * audio::channels / 5;   // 200ms
+			//const size_t target_watermark = audio::sampleRate * audio::channels / 5;   // 200ms
+			//std::pair < const user::id_t, User>* self_user{};
 			for (auto& user : users) {
 				const size_t thisSamples = cbPop(user.second.audioBuf, getBuf.data(), samples);
 				//const size_t thisSamples = user.second.audioBuf.pop( getBuf.data(), samples );
@@ -818,6 +899,7 @@ void ClientApp::audioMix()
 				if (user.first != logger.id) {
 					for (size_t i = 0; i < thisSamples; ++i) {
 						audio_playing |= std::abs(getBuf[i]) > User::audio_playing_least;
+						mixBufWithOutMe[i] += getBuf[i];
 						mixBuf[i] += getBuf[i];
 					}
 				}
@@ -825,6 +907,7 @@ void ClientApp::audioMix()
 				else {
 					for (size_t i = 0; i < thisSamples; ++i) {
 						audio_playing |= std::abs(getBuf[i]) > User::audio_playing_least;
+						mixBuf[i] += getBuf[i];
 					}
 				}
 				set(user.second.audio_playing, audio_playing);
@@ -833,39 +916,36 @@ void ClientApp::audioMix()
 
 		if (realSamples == 0) { continue; }
 
-		auto max_it =
-			std::ranges::max_element(
-				mixBuf.begin(),
-				mixBuf.begin() + realSamples,
-				[](float v1, float v2) {
-					return std::abs(v1) <
-						std::abs(v2);
+		audioDataStandard(mixBufWithOutMe, realSamples);
+		audioDataStandard(mixBuf, realSamples);
+
+		if (get(ui.room_user.record_video)) {
+			if (mtx_videoRecord.try_lock_shared()) {
+				DEFER([this]() { mtx_videoRecord.unlock_shared(); });
+				auto& frame = videoRecordFrame[1 ^ videoRecordFrameRecording];
+				const auto us = recordAudioSamples.fetch_add(static_cast<int64_t>(realSamples * 1000'000 / audio::sampleRate));
+				if (frame.audio.empty()) {
+					frame.audioPtsUs = static_cast<int64_t>(us);
 				}
-			);
-
-		if ( max_it != mixBuf.begin() + realSamples) {
-			const float maxVal =
-				std::abs(*max_it);
-
-			if (maxVal > 1.0f) {
-
-				std::ranges::for_each(
-					mixBuf.begin(),
-					mixBuf.begin() + realSamples,
-					[maxVal](float& v) {
-						v /= maxVal;
-					}
-				);
+				frame.audio.insert(frame.audio.end(), mixBuf.begin(), mixBuf.begin() + realSamples);
 			}
 		}
+
 		{
 #if USE_ASR
 			std::lock_guard lock(mtx_audioFramesLong);
 			audioFramesLong.insert(audioFramesLong.end(), mixBuf.begin(), mixBuf.begin() + realSamples);
 #endif
 		}
+
+
+#define LISTEN_MYSELF 1
 		audioUser.pushFrames(
+#if !LISTEN_MYSELF
+			mixBufWithOutMe.data(),
+#else
 			mixBuf.data(),
+#endif
 			realSamples
 		);
 	}
@@ -944,14 +1024,21 @@ void ClientApp::restoreAfterShow() {
 		});
 }
 
-ClientApp::Page ClientApp::Show() {
-
+void ClientApp::initBeforeShow() {
 	set(ui.room_user.chosen_user, get(logger.id));
 	{
 		std::lock_guard lock2{ mtx_users };
 		auto [itr, first] = users.try_emplace(get(ui.room_user.chosen_user));
 		itr->second.name = logger.name;
 	}
+	
+
+	videoRecordFrame[0].restore();
+	videoRecordFrame[1].restore();
+}
+
+ClientApp::Page ClientApp::Show() {
+	initBeforeShow();
 
 	constexpr size_t thread_count = 11;
 
@@ -992,13 +1079,11 @@ ClientApp::Page ClientApp::Show() {
 	};
 
 	gl::Texture2D img(1, 1, { 0x33,0x33,0x33,0xFF }, gl::GpuTextureFmt::RGBA8, gl::TextureFmt::BGRA, 4);
+	gl::Texture2D camTexture(1, 1, {0,0,0,0}, gl::GpuTextureFmt::RGBA8, gl::TextureFmt::BGRA, 4);
+	std::vector<uint8_t> camPixelBuffer;
+	ST::DecodedFrame cam_frame;
 
-	gl::Texture2D camTexture(1, 1, { 0,0,0,255 }, gl::GpuTextureFmt::RGBA8, gl::TextureFmt::RGBA, 4);
-	bool has_cam_texture = false;
-
-#if USE_IMGUI
-	const auto DEFAULT_BK_COLOR = style->Colors[ImGuiCol_WindowBg];
-#endif
+	std::unique_ptr<std::jthread> record_thread;
 
 	int sc_width{};
 	int sc_height{};
@@ -1011,16 +1096,8 @@ ClientApp::Page ClientApp::Show() {
 		sc_height = mode->height;
 	}
 
-	boost::float64_t d_time = 0;
-	float fps = 0;
-	bool show_settings = true;
-	struct {
-		char words_msg_buf[sizeof(ui.send.words_msg.buf)]{};
-		char name_buf[2 * sizeof(p1.name)]{};
-		char rename[sizeof(p1.name)]{};
-		uint32_t room_passwd{ Room::invalid_passwd };
-	} mid;
-	ST::DecodedFrame decodedFrame;
+	ui::MeetingUiState ui_state;	// 会议界面跨帧状态（弹窗开关/聊天输入等），每次进会议新建
+	std::shared_ptr<ST::DecodedFrame> decodedFrame;
 
 
 	auto last_time = std::chrono::steady_clock::now();
@@ -1039,396 +1116,147 @@ ClientApp::Page ClientApp::Show() {
 		ImGui::NewFrame();
 #endif
 
-		glClearColor(0.1f, 0.1f, 0.1f, 0.1f);
+		glClearColor(0.97f, 0.98f, 0.99f, 1.0f);
 		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-		//shader.use();
-		//vaoImg.bind();
-		//gl::draw(eboImg, gl::DrawMode::TRIANGLES);
 
-		DEFER {
+		DEFER{
 			[this]() {window->swapBuffers();}
 		};
 
 #if USE_IMGUI
-		ImGui::DockingSpace();
-
-		// ============ setting window ============ 
-		if (ImGui::IsKeyPressed(ImGuiKey_Escape))
-			show_settings = !show_settings;
-
-	if (show_settings) {
-		ImGui::Begin((char*)u8"settings");
-		if (ImGui::Button("<-")) {
-			p_show.setEnd(true, ShowPara::End::Return);
+		const user::id_t target_id = get(ui.room_user.chosen_user);
+		bool target_share_camera;
+		{
+			std::lock_guard lock(mtx_users);
+			target_share_camera = users[target_id].share_camera;
 		}
-		if (ImGui::TreeNode("message")) {
-			ImGui::PushIdGuard pushIdGuard(__LINE__);
-			// real_fps
-			ImGui::Text("real_fps: %.3f", get(ui.send.real_fps));
-			// fps
-			COMP_ATOMIC_T(ImGui::SliderScalar, "fps", ImGuiDataType_Double, ui.send.fps, &MIN_MAX_FPS, &MAX_MAX_FPS);
-			// share_video
-			COMP_ATOMIC(ImGui::Checkbox, "share_video", ui.send.share_video);
-			// share_audio
-			COMP_ATOMIC(ImGui::Checkbox, "share_audio", ui.send.share_audio);
-			// words_msg
-			if (get(ui.send.words_msg_target) == user::public_target) {
-				constexpr const char public_target[] = "public";
-				memcpy(mid.name_buf, public_target, sizeof(public_target));
-			}
-			else {
-				std::lock_guard lock(mtx_users);
-				auto& name = users[get(ui.send.words_msg_target)].name;
-				memcpy(mid.name_buf, name.c_str(), name.size() + 1);
-			}
-			ImGui::Text("message_target: ");
-			if (ImGui::BeginCombo("##message_targets", mid.name_buf)) {
-				while (true) {
-					if (ImGui::Selectable("public")) {
-						set(ui.send.words_msg_target, user::public_target);
-						break;
-					}
-					{
-						std::lock_guard lock(mtx_users);
-						for (const auto& user : users) {
-							if (user.first == logger.id) { continue; }
-							ImGui::PushU64Guard pushU64Guard(user.first);
-							if (ImGui::Selectable(user.second.name.c_str())) {
-								set(ui.send.words_msg_target, user.first);
-								break;
-							}
-						}
-					}
-					break;
-				}
-				ImGui::EndCombo();
-			}// ##message_targets
-			// total_words_msg
-			ImGui::BeginChild("##speech", ImVec2(-FLT_MIN, 150), true, ImGuiWindowFlags_HorizontalScrollbar);
-			ImGui::PushTextWrapPos(0.0f);   // 0 表示按窗口右边界换行
-			if(ui.send.words_msg_target == user::public_target) {
-				std::lock_guard lock{ ui.send.total_words_msg.mtx };
-				for (const auto& msg : ui.send.total_words_msg.buf) {
-					ImGui::TextUnformatted(msg.c_str());
-				}
-			}
-			else {
-				std::lock_guard lock(mtx_users);
-				auto& msgs = users[get(ui.send.words_msg_target)].total_words_msg;
-				for (const auto& msg : msgs.buf) {
-					ImGui::TextUnformatted(msg.c_str());
-				}
-			}
-			ImGui::PopTextWrapPos();
-			ImGui::EndChild();
-			// words_msg
-			ImGui::InputText("##message", mid.words_msg_buf, sizeof(mid.words_msg_buf));
-			ImGui::SameLine();
-			if (ImGui::Button("send")) {
-				std::lock_guard lock(ui.send.words_msg.mtx);
-				memcpy(ui.send.words_msg.buf, mid.words_msg_buf, sizeof(mid.words_msg_buf));
-				mid.words_msg_buf[0] = '\0';
-			}
+		if (!total_camera_frames.empty()) {
+			total_camera_frames.pop(cam_frame);
+		}
+		int cam_w = cam_frame.width;
+		int cam_h = cam_frame.height;
+		auto& cam_data = cam_frame.rgba;
+		if (cam_w > 0 && cam_h > 0 && cam_data.size() == cam_w * cam_h * 4) {
+			camTexture.bindTo(0);
+			camTexture.resize(nullptr, cam_w, cam_h, 4);
+			camTexture.resetData(cam_frame.rgba, 4);
+		}
 
-			ImGui::TreePop();
-		}// message
-		if (ImGui::TreeNode("vedio")) {
-			ImGui::PushIdGuard pushIdGuard(__LINE__);
-			// fps
-			if (d_time > 0.4) {
-				fps = ImGui::GetIO().Framerate;
-				d_time = 0;
+		//组装只读快照，交给namespace ui渲染
+		const bool is_host = isHost<true>();
+		ui::MeetingUiData mdata{};
+		mdata.is_host = is_host;
+		mdata.share_camera = get(ui.send.share_camera);
+		mdata.share_audio = get(ui.send.share_audio);
+		mdata.share_video = get(ui.send.share_video);
+		mdata.record_video = get(ui.room_user.record_video);
+		mdata.room_id = logger.room_id;
+		mdata.my_id = (uint64_t)get(logger.id);
+		mdata.chosen_user = (uint64_t)get(ui.room_user.chosen_user);
+		mdata.my_name = logger.name.c_str();
+		std::snprintf(mdata.status_text, sizeof(mdata.status_text),
+					  "FlexMeet · 房间 %u · %s", logger.room_id, logger.name.c_str());
+		{
+			std::lock_guard lock(mtx_users);
+			for (const auto& u : users) {
+				ui::MemberEntry me;
+				me.id = (uint64_t)u.first;
+				me.name = u.second.name;
+				me.is_host = get(u.second.is_host);
+				me.share_video = get(u.second.share_video);
+				me.share_audio = get(u.second.share_audio);
+				me.audio_playing = get(u.second.audio_playing);
+				mdata.members.push_back(std::move(me));
 			}
-			ImGui::Text("FPS: %.3f", fps);
-			COMP_ATOMIC_T(ImGui::SliderScalar, "fps", ImGuiDataType_Double, ui.video.fps, &MIN_MAX_FPS, &MAX_MAX_FPS);
-			if (ImGui::TreeNode("encode")) {
-				// fps
-				COMP_ATOMIC(ImGui::SliderInt, "fps", ui.video.encode.fps, static_cast<int>(MIN_MAX_FPS), static_cast<int>(MAX_MAX_FPS));
-				// bitrate
-				COMP_ATOMIC(ImGui::SliderInt, "bitrate", ui.video.encode.bitrate, video::min_bitrate, video::max_bitrate);
-				// width
-				COMP_ATOMIC_EX(ImGui::SliderInt, "width", ui.video.encode.width, [](int v) {return v & ~1;}, static_cast<int>(sc_width * 0.1), sc_width);
-				// height
-				COMP_ATOMIC_EX(ImGui::SliderInt, "height", ui.video.encode.height, [](int v) {return v & ~1;}, static_cast<int>(sc_height * 0.1), sc_height);
-				ImGui::TreePop();
-			}// encode
-			ImGui::TreePop();
-		}// vedio
-		if (ImGui::TreeNode("room_user")) {
-#			ifndef NDEBUG
-				ImGui::Text("id: %zu", (size_t)(get(logger.id)));
-				ImGui::Text("socket: %zu", (size_t)(client.Id()));
-#			endif
-			// name
-			ImGui::Text("name: %s", logger.name.c_str());
-			// room id
-			uint32_t const_room_id = logger.room_id;
-			ImGui::InputScalar("room_id", ImGuiDataType_U32, &const_room_id);
-			// rename
-			ImGui::InputText("##rename", mid.rename, sizeof(mid.rename), ImGuiInputTextFlags_CharsNoBlank);
-			ImGui::SameLine();
-			if (ImGui::Button("rename")) {
-				{
-					std::lock_guard lock(logger.mtx_name);
-					logger.name = mid.rename;
-				}
+		}
+		//聊天目标+消息
+		mdata.chat_target_public = (get(ui.send.words_msg_target) == user::public_target);
+		if (!mdata.chat_target_public) mdata.chat_target_id = (uint64_t)get(ui.send.words_msg_target);
+		if (mdata.chat_target_public) {
+			std::lock_guard lock{ ui.send.total_words_msg.mtx };
+			for (const auto& m : ui.send.total_words_msg.buf) mdata.chat_messages.push_back({ "", m, false });
+		} else {
+			std::lock_guard lock(mtx_users);
+			auto& msgs = users[get(ui.send.words_msg_target)].total_words_msg;
+			for (const auto& m : msgs.buf) mdata.chat_messages.push_back({ "", m, false });
+		}
+		//设置参数
+		mdata.real_fps = get(ui.send.real_fps);
+		mdata.send_fps = get(ui.send.fps);
+		mdata.render_fps = get(ui.video.fps);
+		mdata.enc_fps = get(ui.video.encode.fps);
+		mdata.bitrate = get(ui.video.encode.bitrate);
+		mdata.enc_width = get(ui.video.encode.width);
+		mdata.enc_height = get(ui.video.encode.height);
+		mdata.sc_width = sc_width;
+		mdata.sc_height = sc_height;
+		mdata.room_passwd = get(ui.room_user.host.room_passwd);
+		mdata.mute_all_keep = get(ui.room_user.host.mute_all_keep);
+		{ std::lock_guard lock(mtx_speechWords); mdata.speech_text = speechWords.c_str(); }
+		//主画面是否有帧
+		bool have_main_frame;
+		{
+			std::lock_guard lock(mtx_users);
+			have_main_frame = users[get(ui.room_user.chosen_user)].share_video;
+		}
+
+		//namespace ui 渲染整个会议界面
+		const auto main_img_size = img.imgSize();   // glm::vec2 -> ImVec2
+		ui::MeetingUiResult mr = ui::RenderMeeting(mdata, ui_state,
+			img.id(), ImVec2(main_img_size.x, main_img_size.y), have_main_frame,
+			camTexture.id(), cam_w, cam_h, target_share_camera);
+
+		//============ 处理界面动作（更新业务状态） ============
+		switch (mr.action) {
+		case ui::MeetingUiAction::ToggleChat:     ui_state.show_chat = !ui_state.show_chat; break;
+		case ui::MeetingUiAction::ToggleMembers:  ui_state.show_members = !ui_state.show_members; break;
+		case ui::MeetingUiAction::ToggleSettings: ui_state.show_settings = !ui_state.show_settings; break;
+		case ui::MeetingUiAction::ToggleHost:     ui_state.show_host = !ui_state.show_host; break;
+		case ui::MeetingUiAction::ToggleCamera:  { bool v = get(ui.send.share_camera); set(ui.send.share_camera, !v); } break;
+		case ui::MeetingUiAction::ToggleAudio:   { bool v = get(ui.send.share_audio); set(ui.send.share_audio, !v); } break;
+		case ui::MeetingUiAction::ToggleScreen:  { bool v = get(ui.send.share_video); set(ui.send.share_video, !v); } break;
+		case ui::MeetingUiAction::Exit:          p_show.setEnd(true, ShowPara::End::Return); break;
+		case ui::MeetingUiAction::SelectUser:    set(ui.room_user.chosen_user, (user::id_t)mr.id); break;
+		case ui::MeetingUiAction::KickOff:       set(ui.room_user.host.wanna_kick_off, (user::id_t)mr.id); break;
+		case ui::MeetingUiAction::TransferHost:  set(ui.room_user.host.transfer_host, (user::id_t)mr.id); break;
+		case ui::MeetingUiAction::ChatSetPublic: set(ui.send.words_msg_target, user::public_target); break;
+		case ui::MeetingUiAction::ChatSetUser:   set(ui.send.words_msg_target, (user::id_t)mr.id); break;
+		case ui::MeetingUiAction::ChatSend: {
+			if (!mr.text.empty()) {
+				std::lock_guard lock(ui.send.words_msg.mtx);
+				const size_t len = std::min(mr.text.size(), sizeof(ui.send.words_msg.buf) - 1);
+				memcpy(ui.send.words_msg.buf, mr.text.c_str(), len);
+				ui.send.words_msg.buf[len] = '\0';
+				ui_state.chat_input.clear();
+				ui_state.chat_autofocus = true;   // 发送后光标回输入框
+			}
+		} break;
+		case ui::MeetingUiAction::MuteAllOnce:     set(ui.room_user.host.mute_all_once, true); break;
+		case ui::MeetingUiAction::ToggleMuteAllKeep: { bool v = get(ui.room_user.host.mute_all_keep); set(ui.room_user.host.mute_all_keep, !v); } break;
+		case ui::MeetingUiAction::SetRoomPasswd:   set(ui.room_user.host.set_room_passwd, mr.value); set(ui.room_user.host.room_passwd, mr.value); break;
+		case ui::MeetingUiAction::Rename: {
+			if (!mr.text.empty()) {
+				std::lock_guard lock(logger.mtx_name);
+				logger.name = mr.text;
 				glfwSetWindowTitle(window->m_get, ("client: " + logger.name).c_str());
 			}
-			// share_video
-			COMP_ATOMIC(ImGui::Checkbox, "share_video", ui.send.share_video);
-			// share_camera
-			COMP_ATOMIC(ImGui::Checkbox, "share_camera", ui.send.share_camera);
-			// share_audio
-			COMP_ATOMIC(ImGui::Checkbox, "share_audio", ui.send.share_audio);
-			// is_muted_keep
-			bool is_muted_keep = ui.room_user.is_muted_keep;
-			ImGui::SameLine();
-			ImGui::Checkbox("is_muted", &is_muted_keep);
-			{
-				ImGui::PushIdGuard pushIdGuard(__LINE__);
-				std::lock_guard lock(mtx_users);
-				auto chosen = users.find(get(ui.room_user.chosen_user));
-				assert(chosen != users.end());
-				//auto name_chosen = users[chosen->first].name + (get(users[chosen->first].is_host) ? "(host)" : "");
-				auto& chosen_user = users[chosen->first];
-				constexpr char host_signal[] = "(host)";
-				memcpy(mid.name_buf, chosen_user.name.c_str(), chosen_user.name.size() + 1);
-				if (get(chosen_user.is_host)) {
-					memcpy(mid.name_buf + chosen_user.name.size(), &host_signal, sizeof(host_signal));
-				}
-				ImGui::Text("target:");
-				if (ImGui::TreeNode("target", mid.name_buf)) {
-					const bool is_host = isHost<false>();
-					if (ImGui::BeginTable("##target_users", is_host ? 6 : 4, ImGuiTableFlags_SizingFixedFit)) {
-						ImGui::TableSetupColumn("target");
-						ImGui::TableSetupColumn("video");
-						ImGui::TableSetupColumn("audio");
-						ImGui::TableSetupColumn("aloud");
-						if (is_host) {
-							ImGui::TableSetupColumn("kick_off");
-							ImGui::TableSetupColumn("transfer_host");
-						}
-						ImGui::TableHeadersRow();
-						for (auto& user : users) {
-							ImGui::PushU64Guard pushU64Guard(user.first);
-
-							const size_t name_len = user.second.name.size();
-							memcpy(mid.name_buf, user.second.name.c_str(), name_len + 1);
-							size_t name_buf_size = user.second.name.size();
-							if (get(user.second.is_host)) {
-								memcpy(mid.name_buf + name_len, &host_signal, sizeof(host_signal));
-								name_buf_size += sizeof(host_signal);
-							}
-
-							// select user
-							ImGui::TableNextColumn();
-							if (ImGui::Selectable(mid.name_buf)) {
-								set(ui.room_user.chosen_user, user.first);
-							}
-							// share_video
-							bool v = get(user.second.share_video);
-							ImGui::TableNextColumn();
-							ImGui::Checkbox("##video", &v);
-							// share_audio
-							v = get(user.second.share_audio);
-							ImGui::TableNextColumn();
-							ImGui::Checkbox("##audio", &v);
-							// audio_playing
-							constexpr const char audio_playing[] = ">))";
-							constexpr const char no_audio_playing[sizeof(audio_playing)] = "___";
-							ImGui::TableNextColumn();
-							if (get(user.second.audio_playing)) {
-								ImGui::Text(audio_playing);
-							}
-							else {
-								ImGui::Text(no_audio_playing);
-							}
-
-							if (is_host) {
-								ImGui::TableNextColumn();
-								// kick off
-								if (!user.second.is_host) {
-									if (ImGui::Button("kick_off")) {
-										set(ui.room_user.host.wanna_kick_off, user.first);
-									}
-								}
-								else {
-									ImGui::Button("(host)");
-								}
-								// transfer
-								ImGui::TableNextColumn();
-								if (ImGui::Button("transfer")) {
-									set(ui.room_user.host.transfer_host, user.first);
-								}
-							}
-						}
-						ImGui::EndTable();
-					}
-					ImGui::TreePop();
-				}
-			}
-
-			ImGui::TreePop();
-		}// room_user
-
-		if (isHost<true>() && ImGui::TreeNode("host")) {
-			uint32_t const_room_passwd = get(ui.room_user.host.room_passwd);
-			// mute_all_once 
-			bool mute_all_once = get(ui.room_user.host.mute_all_once);
-			mute_all_once |= ImGui::Button("mute_all_once");
-			set(ui.room_user.host.mute_all_once, mute_all_once);
-			// mute_all_keep
-			COMP_ATOMIC(ImGui::Checkbox, "mute_all_keep", ui.room_user.host.mute_all_keep);
-			// room_id
-			uint32_t const_room_id = logger.room_id;
-			ImGui::InputScalar("room_id", ImGuiDataType_U32, &const_room_id);
-			// room_passwd
-			ImGui::InputScalar("room_passwd", ImGuiDataType_U32, &const_room_passwd);
-			ImGui::InputScalar("##set_room_passwd", ImGuiDataType_U32, &mid.room_passwd);
-			ImGui::SameLine();
-			if (ImGui::Button("reset_passwd")) {
-				set(ui.room_user.host.set_room_passwd, mid.room_passwd);
-				set(ui.room_user.host.room_passwd, mid.room_passwd);
-			}
-			if (ImGui::TreeNode("kick_off", "kick_off_target")) {
-				{
-					std::lock_guard lock(mtx_users);
-					for (const auto& user : users) {
-						ImGui::PushU64Guard pushU64Guard(user.first);
-						if (get(user.second.is_host)) {
-							continue;
-						}
-						if (ImGui::Selectable(user.second.name.c_str())) {
-							set(ui.room_user.host.wanna_kick_off, user.first);
-							println("kick off user_id: " << user.first);
-						}
-					}
-				}
-				ImGui::TreePop();
-			}
-			ImGui::TreePop();
-		}// host
-
-		if (ImGui::TreeNode("plugin")) {
-			ImGui::BeginChild("##speech", ImVec2(-FLT_MIN, 150), true, ImGuiWindowFlags_HorizontalScrollbar);
-			ImGui::PushTextWrapPos(0.0f);   // 0 表示按窗口右边界换行
-			{
-				std::lock_guard lock(mtx_speechWords);
-				ImGui::TextUnformatted(speechWords.c_str());
-			}
-			ImGui::PopTextWrapPos();
-			ImGui::EndChild();
-			ImGui::TreePop();
-		}// plugin
-
-		ImGui::End();
-	}// settings
-
-
-		// ============ main window ============ 
-		style->Colors[ImGuiCol_WindowBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f); // Alpha = 0
-		ImGui::Begin("main");
-		{
-			const ImVec2 winSize = ImGui::GetContentRegionAvail();
-			const ImVec2 content_origin = ImGui::GetCursorScreenPos();
-			const auto imgSize = img.imgSize();
-			ImVec2 show_img_size;
-
-			float offsetX{};
-			float offsetY{};
-			const float img_w_y = imgSize.x / imgSize.y;
-			const float win_w_y = winSize.x / winSize.y;
-			if (img_w_y > win_w_y) {
-				offsetX = 0.0f;
-				show_img_size.x = winSize.x;
-				show_img_size.y = show_img_size.x / img_w_y;
-				offsetY = (winSize.y - show_img_size.y) / 2;
-			}
-			else {
-				offsetY = 0.0f;
-				show_img_size.y = winSize.y;
-				show_img_size.x = show_img_size.y * img_w_y;
-				offsetX = (winSize.x - show_img_size.x) / 2;
-			}
-			ImGui::SetCursorPos(ImVec2(offsetX, offsetY));
-			ImGui::Image(img.id(), show_img_size);
-		}
-		ImGui::End();// main
-
-		user::id_t target_id = get(ui.room_user.chosen_user);
-		bool target_share_camera = false;
-
-		if (target_id == get(logger.id)) {
-			target_share_camera = get(ui.send.share_camera);
-			if (!target_share_camera && m_cameraCapture.IsOpened()) {
-				EnableCamera(false);
-			}
-		}
-		else {
-			std::lock_guard lock(mtx_users);
-			auto it = users.find(target_id);
-			if (it != users.end()) {
-				target_share_camera = it->second.share_camera;
-			}
+		} break;
+		case ui::MeetingUiAction::ToggleRecord: {
+			bool rv = get(ui.room_user.record_video);
+			bool nv = !rv;
+			if (!rv && nv) { initVideoRecord(); record_thread = std::make_unique<std::jthread>(&ClientApp::videoRecord, this); }
+			set(ui.room_user.record_video, nv);
+		} break;
+		case ui::MeetingUiAction::SetSendFps:   set(ui.send.fps, mr.dvalue); break;
+		case ui::MeetingUiAction::SetRenderFps: set(ui.video.fps, mr.dvalue); break;
+		case ui::MeetingUiAction::SetEncFps:    set(ui.video.encode.fps, mr.ivalue); break;
+		case ui::MeetingUiAction::SetBitrate:   set(ui.video.encode.bitrate, mr.ivalue); break;
+		case ui::MeetingUiAction::SetWidth:     set(ui.video.encode.width, (uint32_t)mr.ivalue); break;
+		case ui::MeetingUiAction::SetHeight:    set(ui.video.encode.height, (uint32_t)mr.ivalue); break;
+		default: break;
 		}
 
-		ST::DecodedFrame cam_frame;
-		if (total_camera_frames.pop(cam_frame)
-			&& cam_frame.width > 0 && cam_frame.height > 0
-			&& cam_frame.rgba.size() == (size_t)cam_frame.width * cam_frame.height * 4)
-		{
-			int cam_w = cam_frame.width;
-			int cam_h = cam_frame.height;
-
-			if (!has_cam_texture || camTexture.imgSize().x != cam_w || camTexture.imgSize().y != cam_h) {
-				camTexture = gl::Texture2D(
-					cam_w, cam_h, cam_frame.rgba,
-					gl::GpuTextureFmt::RGBA8, gl::TextureFmt::RGBA, 4
-				);
-				has_cam_texture = true;
-			}
-			else {
-				camTexture.bindTo(1);
-				glActiveTexture(GL_TEXTURE1);
-				camTexture.resetData(cam_frame.rgba, 4);
-			}
-		}
-
-		if (!target_share_camera) {
-			has_cam_texture = false;
-		}
-
-		if (target_share_camera && has_cam_texture) {
-
-			ImGui::SetNextWindowSize(ImVec2(320, 240), ImGuiCond_FirstUseEver);
-			ImGui::SetNextWindowPos(ImVec2(sc_width - 340, 20), ImGuiCond_FirstUseEver);
-			ImGui::Begin("camera");
-
-			const ImVec2 avail = ImGui::GetContentRegionAvail();
-			const float tex_w_y = static_cast<float>(camTexture.imgSize().x) / camTexture.imgSize().y;
-			const float win_w_y = avail.x / avail.y;
-			ImVec2 show_size;
-			if (tex_w_y > win_w_y) {
-				show_size.x = avail.x;
-				show_size.y = show_size.x / tex_w_y;
-			}
-			else {
-				show_size.y = avail.y;
-				show_size.x = show_size.y * tex_w_y;
-			}
-			ImGui::SetCursorPos(ImVec2(
-				(avail.x - show_size.x) * 0.5f,
-				(avail.y - show_size.y) * 0.5f));
-
-			ImGui::Image(camTexture.id(), show_size, ImVec2(0, 1), ImVec2(1, 0));
-			ImGui::End();
-		}
-
-		style->Colors[ImGuiCol_WindowBg] = DEFAULT_BK_COLOR;
-		// ============ main window ============ 
-
-		ImGui::End();//docking end
-		// Rendering
+// Rendering
 		ImGui::Render();
 		ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 #if USE_IMGUI_VIEWPORT
@@ -1440,33 +1268,37 @@ ClientApp::Page ClientApp::Show() {
 		}
 #endif// USE_IMGUI_VIEWPORT
 
-		d_time += 1 / (boost::float64_t)ImGui::GetIO().Framerate;
+		ui_state.d_time += 1 / (boost::float64_t)ImGui::GetIO().Framerate;
 #endif
 
 		std::this_thread::sleep_for(std::chrono::milliseconds(SLEEP_TIME));
-
 
 		if (!total_video_frames_v1.empty()) {
 			total_video_frames_v1.pop(decodedFrame);
 		}
 
-		int width = decodedFrame.width;
-		int height = decodedFrame.height;
-		auto& data = decodedFrame.rgba;
+		int width{};
+		int height{};
+		std::vector<uint8_t>* data{};
 
-		if (width > 0 && height > 0 && data.size() == (size_t)width * height * 4) {
+		if (decodedFrame) [[likely]] {
+			width = decodedFrame->width;
+			height = decodedFrame->height;
+			data = &decodedFrame->rgba;
+		}
+
+		if (decodedFrame && width > 0 && height > 0 && data->size() == (size_t)width * height * 4) {
 			bool share_video;
 			{
 				std::lock_guard lock(mtx_users);
 				share_video = users[get(ui.room_user.chosen_user)].share_video;
 			}
-			
-			glActiveTexture(GL_TEXTURE0);
-			glBindTexture(GL_TEXTURE_2D, img.id());
+
+			img.bindTo(0);
 
 			if (share_video) {
 				img.resize(nullptr, width, height, 4);
-				img.resetData(data, 4);
+				img.resetData(*data, 4);
 			}
 			else {
 				img.resize(nullptr, 1, 1, 4);
@@ -1474,6 +1306,7 @@ ClientApp::Page ClientApp::Show() {
 			}
 		}
 	};
+
 	any_usage = &renderDealing;
 	using renderFuncType = decltype(renderDealing);
 	glfwSetWindowUserPointer(window->m_get, this);
@@ -1501,6 +1334,14 @@ ClientApp::Page ClientApp::Show() {
 	}
 
 	println("show ended");
+	// 先关闭网络连接，解除收发线程的阻塞（否则下面 join 线程会一直等 recv，界面卡死无响应）
+	client.Close();
+	client_audio.Close();
+	// 结束会议后复位共享状态全关，并释放摄像头资源
+	set(ui.send.share_camera, false);
+	set(ui.send.share_audio, false);
+	set(ui.send.share_video, false);
+	EnableCamera(false);
 	switch (p_show.showEnd()) {
 	case ShowPara::End::clientClosed:
 		return makeTmp("clientClosed", "your tcp socket closed in the middle.", Page::connectToServer);
@@ -1521,8 +1362,18 @@ ClientApp::Page ClientApp::Tmp() {
 	for (;;) {
 		if (window->shouldClose()) { set(close_signal, true); return Page::Tmp; }
 		PageRenderGuard pageRenderGuard{ this, p_tmp.title.c_str(), 20};
-		ImGui::Text(p_tmp.content.c_str());
-		if (ImGui::Button("<-")) { break; }
+		bool back = false;
+		ui::beginFullScreenWindow("##tmp_bg", IM_COL32(255, 255, 255, 255));
+		ui::CardBegin("##tmp_card", ImVec2(0, 0));
+		{
+			ui::Title(p_tmp.title.c_str());
+			ui::CenteredText(p_tmp.content.c_str());
+			ImGui::Spacing();
+			if (ui::PrimaryButton("返回", ImVec2(-FLT_MIN, 42))) back = true;
+		}
+		ui::CardEnd();
+		ui::endFullScreenWindow();
+		if (back) break;
 	}
 	return p_tmp.back;
 }
@@ -1544,19 +1395,13 @@ void ClientApp::pageRenderBegin(const char* title, int sleepTime) {
 	ImGui::NewFrame();
 #endif
 
-	glClearColor(0.1f, 0.1f, 0.1f, 0.1f);
+	// 浅色背景（原来深灰 0.1）
+	glClearColor(0.97f, 0.98f, 0.99f, 1.0f);
 	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-
-#if USE_IMGUI
-	ImGui::DockingSpace();
-	ImGui::Begin(title);
-#endif
 }
 
 void ClientApp::pageRenderEnd() {
 #if USE_IMGUI
-	ImGui::End();// settings
-	ImGui::End();//docking end
 	// Rendering
 	ImGui::Render();
 	ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
@@ -1571,122 +1416,142 @@ void ClientApp::pageRenderEnd() {
 }
 
 ClientApp::Page ClientApp::chooseMode() {
-	for (;;) {
-		if (window->shouldClose()) { set(close_signal, true); return Page::Tmp; }
-		PageRenderGuard pageRenderGuard{ this, "choose mode", 20 };
-		if (ImGui::Button("<-")) { client.Send(true); return Page::connectToServer; }
-		if (ImGui::Button("enter a room")) {
-			client.Send(false);
-			client.Send(choice_enter_room);
-			return Page::enterRoom;
-		}
-		if (ImGui::Button("make a room")) {
-			client.Send(false);
-			client.Send(choice_make_room);
-			return Page::makeRoom;
-		}
-	}
-	return Page::Tmp;
-}
-
-ClientApp::Page ClientApp::makeRoom() {
-	logger.room_id = room::invalid_id;
-	logger.passwd = Room::invalid_passwd;
-	while (1) {
-		while (1) {
-			if (window->shouldClose()) { set(close_signal, true); return Page::Tmp; }
-			PageRenderGuard PageRenderGuard{ this, "passwd", 20 };
-			if (ImGui::Button("<-")) { client.Send(true); return Page::chooseMode; }
-			ImGui::InputScalar("passwd", ImGuiDataType_U32, &p2.passwd);
-			if (p2.passwd == Room::invalid_passwd) {
-				ImGui::Text("invalid passwd: %d", (int)Room::invalid_passwd);
-			}
-			else if(ImGui::Button("->")) { break; }
-		}
-		logger.passwd = p2.passwd;
-		client.Send(false);
-		client.Send(logger.passwd);
-		uint32_t room_id0{};
-		if (!client.ReceiveBy(room_id0)) {
-			return makeTmpServerStatusError();
-		}
-		if (room_id0 == Room::invalid_passwd) {
-			return makeTmp("audio connection error", "Audio connection error happened while making room. Please try reconnect", Page::connectToServer);
-		}
-		logger.room_id = room_id0;
-		return Page::Show;
-	}
-}
-
-ClientApp::Page ClientApp::enterRoom() {
-	logger.room_id = room::invalid_id;
-	logger.passwd = Room::invalid_passwd;
-	bool room_id_not_exist{ false };
-	bool passwd_wrong{ false };
-	bool room_cleared{ false };
-	for (;;) {
-		if (window->shouldClose()) { set(close_signal, true); return Page::Tmp; }
-		PageRenderGuard pageRenderGuard(this, "enter room", 20);
-		if (ImGui::Button("<-")) { client.Send(true); return Page::chooseMode; }
-		ImGui::InputScalar("room_id", ImGuiDataType_U32, &p3.room_id);
-		ImGui::InputScalar("passwd", ImGuiDataType_U32, &p3.passwd);
-		ImGui::Text("both: 1~4294967295");
-		bool want_continue{ false };
-		if (p3.room_id == room::invalid_id)		{ ImGui::Text("room_id format invalid"); want_continue = true; }
-		if (p3.passwd == Room::invalid_passwd)	{ ImGui::Text("passwd format invalid"); want_continue = true; }
-		if (want_continue) { continue; }
-		if (room_id_not_exist)	{ ImGui::Text("room id not exist"); } 
-		if (passwd_wrong)		{ ImGui::Text("passwd wrong"); }
-		if (room_cleared)		{ ImGui::Text("others in the room all left while you're entering"); }
-		if (ImGui::Button("->")) {
-			client.Send(false);
-			client.Send(p3.room_id);
-			client.Send(p3.passwd);
-			bool room_id_ok{};
-			if (!client.ReceiveBy(room_id_ok))	{ return makeTmpServerStatusError(); }
-			if (!room_id_ok)					{ room_id_not_exist = true; continue; }
-			else { room_id_not_exist = false; }
-			bool passwd_ok{};
-			if (!client.ReceiveBy(passwd_ok))	{ return makeTmpServerStatusError(); }
-			if (!passwd_ok)						{ passwd_wrong = true; continue; }
-			else { passwd_wrong = false; }
-			//bool sync_audio_connection;
-			//if(!client_audio.ReceiveBy(sync_audio_connection)) {  
-			//	return makeTmp("audio connection error", "Audio connection error happened while entering room. Please try reconnect", Page::connectToServer);
-			//}
-			bool enter_ok;
-			if (!client.ReceiveBy(enter_ok))	{ return makeTmpServerStatusError(); }
-			if (!enter_ok)						{ room_cleared = !enter_ok; continue; }
-			else { room_cleared = false; }
-			break;
-		}
-	}
-	logger.passwd = p3.passwd;
-	logger.room_id = p3.room_id;
-	return Page::Show;
-}
-
-ClientApp::Page ClientApp::connectToServer() {
-	logger.name = {};
-
 	user::id_t get_id;
 	bool first{ true };
-	loop {
+	const char* connect_err = nullptr;   // 连接/建房/进房错误提示
+	bool mode_create = true;             // true=创建会议 false=加入会议
+	char room_buf[16]{};
+	bool room_editing = false;
+	char passwd_buf[16]{};
+	bool passwd_editing = false;
+	char port_buf[16]{};
+	bool port_editing = false;
+	for (;;) {
 		client = net::tcp::Client{ net::tcp::Ip::v4 };
 		client_audio = net::tcp::Client{ net::tcp::Ip::v4 };
-		loop {
+		bool do_connect = false;
+		for (;;) {
 			if (window->shouldClose()) { set(close_signal, true); return Page::Tmp; }
-			PageRenderGuard pageRenderGuard{this, "connect to server", 20 };
-			ImGui::Text("your tcp socket: %zu", static_cast<size_t>(client.Id()));
-			ImGui::InputText("target_ipv4", p1.ipv4, sizeof(p1.ipv4));
-			ImGui::InputScalar("target_port", ImGuiDataType_U16, &p1.port);
-			ImGui::InputText("your_name", p1.name, sizeof(p1.name), ImGuiInputTextFlags_CharsNoBlank);
-			bool ok{ true };
-			if (!first)						{ ImGui::Text("connect failed"); } 
-			if (strlen(p1.name) == 0)		{ ImGui::Text("name should not be blank"); ok = false; }
-			if (p1.port == p1.invalid_port)	{ ImGui::Text("%s: port invalid - should be a unsigned number not 0", p1.port); ok = false; }
-			if (ok && ImGui::Button("connect")) { break; }
+			PageRenderGuard pageRenderGuard{ this, "join room", 20 };
+			int action = 0;   // 0 = 无动作；1 = 确认；2 = 返回登录
+			ui::beginFullScreenWindow("##join_bg", IM_COL32(255, 255, 255, 255));
+			ui::CardBegin("##join_card", ImVec2(0, 0));
+			{
+				ui::CenteredText("加入 / 创建会议");
+				ImGui::Spacing();
+				ImGui::Separator();
+				ImGui::Spacing();
+				// 顶部：创建会议 / 加入会议 / 返回登录 三个按钮横排
+				const float avail_w = ImGui::GetContentRegionAvail().x;
+				const float top_btn_w = (avail_w - 20.0f) / 3.0f;
+				if (ui::ToggleButton(mode_create, "创建会议", ImVec2(top_btn_w, 42))) {
+					mode_create = true;
+					room_editing = passwd_editing = false;
+				}
+				ImGui::SameLine(0.0f, 10.0f);
+				if (ui::ToggleButton(!mode_create, "加入会议", ImVec2(top_btn_w, 42))) {
+					mode_create = false;
+					room_editing = passwd_editing = false;
+				}
+				ImGui::SameLine(0.0f, 10.0f);
+				// 返回登录：加浅灰色边框
+				ImGui::PushStyleColor(ImGuiCol_Border, IM_COL32(209, 213, 219, 255));
+				ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+				if (ui::GhostButton("返回登录", ImVec2(top_btn_w, 42))) action = 2;
+				ImGui::PopStyleVar();
+				ImGui::PopStyleColor();
+				ImGui::Spacing();
+				ImGui::Spacing();
+				// 下方：左右两栏（左：房间号/密码/姓名；右：IP/端口/进入）
+				ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(24, 4));
+				if (ImGui::BeginTable("##join_form", 2,
+									  ImGuiTableFlags_SizingFixedFit))
+				{
+					ImGui::TableSetupColumn("##col_left", ImGuiTableColumnFlags_WidthStretch);
+					ImGui::TableSetupColumn("##col_right", ImGuiTableColumnFlags_WidthFixed, 220.0f);
+					ImGui::TableNextRow();
+					ImGui::TableSetColumnIndex(0);
+					{
+						// 房间号：创建模式锁定，加入模式可输入
+						if (mode_create) {
+							ui::TextMuted("房间号");
+							ImGui::SetNextItemWidth(-FLT_MIN);
+							char auto_room[64];
+							std::snprintf(auto_room, sizeof(auto_room), "创建时无需输入房间号");
+							ImGui::BeginDisabled();
+							ImGui::InputText("##room_auto", auto_room, sizeof(auto_room));
+							ImGui::EndDisabled();
+						} else {
+							ui::LabeledNumInput("房间号（1 ~ 4294967295）", p3.room_id,
+												room::invalid_id, 0xFFFFFFFFu,
+												room_buf, sizeof(room_buf), room_editing);
+						}
+						// 会议密码：创建用 p2.passwd，加入用 p3.passwd
+						if (mode_create) {
+							ui::LabeledNumInput("会议密码（1 ~ 4294967295）", p2.passwd,
+												Room::invalid_passwd, 0xFFFFFFFFu,
+												passwd_buf, sizeof(passwd_buf), passwd_editing);
+						} else {
+							ui::LabeledNumInput("会议密码（1 ~ 4294967295）", p3.passwd,
+												Room::invalid_passwd, 0xFFFFFFFFu,
+												passwd_buf, sizeof(passwd_buf), passwd_editing);
+						}
+						// 姓名（连接服务器必需）
+						ui::LabeledInput("姓名", p1.name, sizeof(p1.name), ImGuiInputTextFlags_CharsNoBlank);
+						// 错误 / 提示
+						ImGui::Spacing();
+						if (connect_err) ui::TextMuted("%s", connect_err);
+						else if (!first) ui::TextMuted("连接服务器失败，请重试");
+					}
+					ImGui::TableSetColumnIndex(1);
+					{
+						// 服务器 IP
+						ui::LabeledInput("服务器 IP", p1.ipv4, sizeof(p1.ipv4));
+						// 服务器端口
+						ui::TextMuted("服务器端口");
+						if (!port_editing) {
+							if (p1.port == p1.invalid_port) port_buf[0] = '\0';
+							else std::snprintf(port_buf, sizeof(port_buf), "%u", p1.port);
+						}
+						ImGui::SetNextItemWidth(-FLT_MIN);
+						if (ImGui::InputText("##port", port_buf, sizeof(port_buf),
+												 ImGuiInputTextFlags_CharsDecimal)) {
+							char* end = nullptr;
+							const unsigned long r = std::strtoul(port_buf, &end, 10);
+							if (end != port_buf && *end == '\0' && r <= 65535u) {
+								p1.port = static_cast<uint16_t>(r);
+							} else {
+								p1.port = p1.invalid_port;
+							}
+						}
+						if (ImGui::IsItemDeactivated()) port_editing = false;
+						else if (ImGui::IsItemActive()) port_editing = true;
+						ImGui::Spacing();
+						ImGui::Spacing();
+						// 进入
+						if (ui::PrimaryButton("进入", ImVec2(-FLT_MIN, 42))) {
+							bool ok = true;
+							if (strlen(p1.name) == 0)                            { connect_err = "姓名不能为空"; ok = false; }
+							if (p1.port == p1.invalid_port)                     { connect_err = "端口无效（应为非 0 数字）"; ok = false; }
+							if (mode_create && p2.passwd == Room::invalid_passwd)      { connect_err = "创建会议需要设置会议密码"; ok = false; }
+							if (!mode_create && p3.room_id == room::invalid_id)        { connect_err = "房间号无效（1~4294967295）"; ok = false; }
+							if (!mode_create && p3.passwd == Room::invalid_passwd)     { connect_err = "加入会议需要会议密码"; ok = false; }
+							if (ok) action = 1;
+						}
+					}
+					ImGui::EndTable();
+				}
+				ImGui::PopStyleVar();
+			}
+			ui::CardEnd();
+			ui::endFullScreenWindow();
+
+			if (action == 1) { do_connect = true; break; }
+			if (action == 2) return Page::connectToServer;
 		}
+		if (!do_connect) continue;
+
+		//连接服务器
 		bool sync_connection;
 		if (client.ConnectTo(net::tcp::Ip::v4, p1.ipv4, p1.port) &&
 			client.Send(connect_user) &&
@@ -1701,19 +1566,89 @@ ClientApp::Page ClientApp::connectToServer() {
 			println(p1.ipv4);
 			println(p1.port);
 			println("connected to server successfully");
-			break;
-		}
-		else {
+		} else {
 			println("connected to server failed");
 			first = false;
+			connect_err = nullptr;//"连接失败"提示
+			continue;
 		}
-	}
-	logger.name = p1.name;
 
-	set(logger.id, get_id);
-	println("id: " << logger.id);
-	println("socket: " << client.Id());
-	println("name: " << logger.name);
+		logger.name = p1.name;
+		set(logger.id, get_id);
+		println("id: " << logger.id);
+
+		// ---- 创建会议 ----
+		if (mode_create) {
+			logger.room_id = room::invalid_id;
+			logger.passwd = p2.passwd;
+			client.Send(false);
+			client.Send(choice_make_room);
+			client.Send(false);
+			client.Send(logger.passwd);
+			uint32_t room_id0{};
+			if (!client.ReceiveBy(room_id0)) {
+				connect_err = "创建会议失败（服务器无响应）";
+				continue;
+			}
+			if (room_id0 == Room::invalid_passwd) {
+				connect_err = "音频连接错误，请稍后重试";
+				continue;
+			}
+			logger.room_id = room_id0;
+			return Page::Show;
+		}
+
+		// ---- 加入会议 ----
+		logger.room_id = room::invalid_id;
+		logger.passwd = p3.passwd;
+		client.Send(false);
+		client.Send(choice_enter_room);
+		client.Send(false);
+		client.Send(p3.room_id);
+		client.Send(p3.passwd);
+		bool room_id_ok{};
+		if (!client.ReceiveBy(room_id_ok))	{ connect_err = "加入会议失败（服务器无响应）"; continue; }
+		if (!room_id_ok)					{ connect_err = "房间号不存在"; continue; }
+		bool passwd_ok{};
+		if (!client.ReceiveBy(passwd_ok))	{ connect_err = "加入会议失败（服务器无响应）"; continue; }
+		if (!passwd_ok)						{ connect_err = "会议密码错误"; continue; }
+		bool enter_ok{};
+		if (!client.ReceiveBy(enter_ok))	{ connect_err = "加入会议失败（服务器无响应）"; continue; }
+		if (!enter_ok)						{ connect_err = "会议已结束或已被清空"; continue; }
+		logger.passwd = p3.passwd;
+		logger.room_id = p3.room_id;
+		return Page::Show;
+	}
+	return Page::Tmp;
+}
+
+
+ClientApp::Page ClientApp::connectToServer() {
+	// 登录页
+	for (;;) {
+		if (window->shouldClose()) { set(close_signal, true); return Page::Tmp; }
+		PageRenderGuard pageRenderGuard{ this, "login", 20 };
+		bool go = false;
+		ui::beginFullScreenWindow("##login_bg", IM_COL32(255, 255, 255, 255));
+		ui::CardBegin("##login_card", ImVec2(0, 0));
+		{
+			ui::Title("FlexMeet");
+			ui::CenteredText("屏幕共享·语音会议客户端");
+			ImGui::Spacing(); ImGui::Spacing(); ImGui::Spacing(); ImGui::Spacing();
+			const float bw = 300.0f;
+			if (ui::PrimaryButton("登录", ImVec2(bw, 48))) { go = true; }
+			ImGui::Spacing();
+			if (ui::OutlineButton("注册", ImVec2(bw, 48))) { go = true; }
+			ImGui::Spacing();
+			if (ui::GhostButton("游客进入", ImVec2(bw, 48))) { go = true; }
+			ImGui::Spacing(); ImGui::Spacing(); ImGui::Spacing(); ImGui::Spacing();
+			ui::CenteredText("免登录/注册，以游客身份进入");
+		}
+		ui::CardEnd();
+		ui::endFullScreenWindow();
+		if (go) break;
+	}
+	// 连接服务器、加入/创建都在 chooseMode（加入/创建会议页）完成
 	return Page::chooseMode;
 }
 
@@ -1726,8 +1661,6 @@ void ClientApp::run() {
 		switch (page) {
 		case Page::connectToServer: page = connectToServer(); break;
 		case Page::chooseMode: page = chooseMode(); break;
-		case Page::makeRoom: page = makeRoom(); break;
-		case Page::enterRoom: page = enterRoom(); break;
 		case Page::Show: page = Show(); break;
 		case Page::Tmp: page = Tmp(); break;
 		}
@@ -1758,10 +1691,10 @@ ClientApp::ClientApp() {
 		ImGuiConfigFlags_NavEnableGamepad;      // Enable Gamepad Controls
 
 
-	ImGui::StyleColorsDark();
+	style = &ImGui::GetStyle();
+	ui::applyLightTheme(*style);    // 浅色主题（白底 + 蓝色主按钮）
 
 	// Setup scaling
-	style = &ImGui::GetStyle();
 	style->ScaleAllSizes(main_scale);        // Bake a fixed style scale. (until we have a solution for dynamic style scaling, changing this requires resetting Style + calling this again)
 	style->FontScaleDpi = main_scale;        // Set initial font scale. (in docking branch: using io.ConfigDpiScaleFonts=true automatically overrides this for every window depending on the current monitor)
 
